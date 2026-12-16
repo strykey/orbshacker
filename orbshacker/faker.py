@@ -197,25 +197,39 @@ class GameFaker:
             bake_config(target_path, baked)
             return
 
-        # Linux source mode: create a symlink named as the target pointing to the
-        # current Python interpreter, plus a sidecar timer script. This keeps the
-        # process name close to the target without copying a (possibly non-relocatable)
-        # Python binary.
+        # Linux source mode: copy a tiny native binary (sleep) to the target name.
+        # This creates a real process whose executable/comm name matches the target,
+        # which is closer to Discord's Linux process detection than a Python symlink.
+        # A detached watcher script handles timer + cleanup.
         if sys.platform != "win32":
-            python_exe = Path(sys.executable).resolve()
-            try:
-                if target_path.exists() or target_path.is_symlink():
-                    target_path.unlink()
-                os.symlink(str(python_exe), str(target_path))
-            except Exception:
-                # Fallback: small shim script that execs the real interpreter.
-                target_path.write_text(
-                    "#!/bin/sh\n"
-                    f'exec {shlex_quote(str(python_exe))} {shlex_quote(str(timer_script_for(target_path)))} "$@"\n',
-                    encoding="utf-8",
-                )
-            os.chmod(target_path, 0o755)
-            self.register_created_file(target_path)
+            sleep_bin = None
+            for candidate in ("/bin/sleep", "/usr/bin/sleep"):
+                p = Path(candidate)
+                if p.exists():
+                    sleep_bin = p
+                    break
+            if sleep_bin is None:
+                sleep_bin = Path(shutil.which("sleep") or "")
+
+            if sleep_bin and sleep_bin.exists():
+                shutil.copy2(sleep_bin, target_path)
+                os.chmod(target_path, 0o755)
+                self.register_created_file(target_path)
+            else:
+                # Fallback to python symlink approach.
+                python_exe = Path(sys.executable).resolve()
+                try:
+                    if target_path.exists() or target_path.is_symlink():
+                        target_path.unlink()
+                    os.symlink(str(python_exe), str(target_path))
+                except Exception:
+                    target_path.write_text(
+                        "#!/bin/sh\nexec sleep infinity\n",
+                        encoding="utf-8",
+                    )
+                os.chmod(target_path, 0o755)
+                self.register_created_file(target_path)
+
             baked = self.build_baked_config(
                 target_exe=target_path,
                 manifest_path=manifest_path,
@@ -325,14 +339,22 @@ class GameFaker:
             else:
                 timer_script = timer_script_for(exe_path)
                 env = os.environ.copy()
-                # Launch via bash exec -a so argv0/cmdline name matches the target on Linux.
-                # Falls back to direct execution if bash is unavailable.
-                name = exe_path.name
-                bash = shutil.which("bash")
-                if bash:
-                    args = [bash, "-lc", 'exec -a "$1" "$2" "$3"', "_", name, str(exe_path), str(timer_script)]
-                else:
-                    args = [str(exe_path), str(timer_script)]
+                # Linux: launch a native decoy process whose executable name matches the target
+                # (best chance for Discord detection), and a separate watcher for timer/cleanup.
+                seconds = str(max(60, int(config.TIMER_MINUTES) * 60 + 60))
+                args = [str(exe_path), seconds]
+                watcher = [sys.executable, str(timer_script)]
+                try:
+                    subprocess.Popen(
+                        watcher,
+                        env=env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        stdin=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception:
+                    pass
 
             if sys.platform == 'win32':
                 DETACHED_PROCESS = 0x00000008

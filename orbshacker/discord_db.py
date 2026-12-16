@@ -256,6 +256,8 @@ def database_mode(db: DiscordGamesDB, faker: GameFaker) -> None:
         print(f"  {Colors.GRAY}Other executables: {', '.join(all_exes[1:3])}{Colors.RESET}")
         if len(all_exes) > 3:
             print(f"  {Colors.GRAY}(+{len(all_exes) - 3} more executables available){Colors.RESET}")
+    if sys.platform.startswith("linux"):
+        print(f"  {Colors.YELLOW}Linux note: using process-name spoofing; Discord Linux detection may vary.{Colors.RESET}")
     print(f"  Path: {Colors.GRAY}{faker.chosen_path / config.FAKE_EXE_DIR / exe_name}{Colors.RESET}")
 
     if not ask_confirm():
