@@ -8,6 +8,7 @@ Linux source mode:          creates an executable timer script named after the t
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,10 @@ from .ui import (
 )
 
 _SOURCES_FOR_INLINE = ("bake.py", "janitor.py", "timer.py")
+
+
+def shlex_quote(s: str) -> str:
+    return shlex.quote(s)
 
 
 def timer_script_for(target_path: Path) -> Path:
@@ -192,11 +197,23 @@ class GameFaker:
             bake_config(target_path, baked)
             return
 
-        # Linux source mode: copy the Python interpreter to the target name and run a
-        # sidecar timer script. This makes the process name match the target (closer to
-        # how native game processes appear) while keeping the real interpreter.
+        # Linux source mode: create a symlink named as the target pointing to the
+        # current Python interpreter, plus a sidecar timer script. This keeps the
+        # process name close to the target without copying a (possibly non-relocatable)
+        # Python binary.
         if sys.platform != "win32":
-            shutil.copy2(self._source_exe, target_path)
+            python_exe = Path(sys.executable).resolve()
+            try:
+                if target_path.exists() or target_path.is_symlink():
+                    target_path.unlink()
+                os.symlink(str(python_exe), str(target_path))
+            except Exception:
+                # Fallback: small shim script that execs the real interpreter.
+                target_path.write_text(
+                    "#!/bin/sh\n"
+                    f'exec {shlex_quote(str(python_exe))} {shlex_quote(str(timer_script_for(target_path)))} "$@"\n',
+                    encoding="utf-8",
+                )
             os.chmod(target_path, 0o755)
             self.register_created_file(target_path)
             baked = self.build_baked_config(
