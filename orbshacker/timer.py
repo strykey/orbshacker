@@ -124,7 +124,8 @@ def cleanup_targets(cfg: dict) -> tuple[list, list]:
     if sys.argv and sys.argv[0]:
         script = Path(sys.argv[0])
         same_as_exe = os.path.normcase(str(script)) == os.path.normcase(str(exe))
-        if not same_as_exe and script.suffix.lower() in (".py", ".pyw") and has_baked_config(script):
+        if not same_as_exe and has_baked_config(script):
+            # Source-mode helper scripts (.py/.pyw) and Linux executable timer scripts.
             files.append(script)
     manifest = cfg.get("STEAM_MANIFEST_PATH")
     if manifest:
@@ -193,14 +194,54 @@ def _setup_tk_environment(tk_support_dirs) -> None:
             os.environ.setdefault("TK_LIBRARY", entry)
 
 
+def _set_process_name(name: str) -> None:
+    """Best-effort process name tweak for Linux detection."""
+    if not name or not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None)
+        PR_SET_NAME = 15
+        libc.prctl(PR_SET_NAME, name.encode("utf-8")[:15], 0, 0, 0)
+    except Exception:
+        pass
+    try:
+        # Also update argv[0] where possible (helps some process scanners).
+        sys.argv[0] = name
+    except Exception:
+        pass
+
+
 def run_timer(minutes=None) -> None:
     """Entry point for a faked game process or ``--timer-mode``."""
     cfg = resolve_config(minutes)
+    target_name = None
+    target = cfg.get("TARGET_EXE")
+    if target:
+        from pathlib import Path as _Path
+        target_name = _Path(str(target)).name
+    _set_process_name(target_name or "orbshacker-timer")
     _setup_tk_environment(cfg.get("TK_SUPPORT_DIRS"))
-    import tkinter as tk
+
+    try:
+        import tkinter as tk
+    except Exception:
+        # Linux/desktop environments may lack tkinter; keep the fake process alive
+        # so Discord can still detect it, then self-clean when the timer ends.
+        total = int(cfg.get("TIMER_MINUTES") or DEFAULT_MINUTES) * 60
+        time.sleep(max(1, total))
+        if cfg.get("AUTO_DELETE_ON_TIMER_END"):
+            files, dirs = cleanup_targets(cfg)
+            spawn_self_destruct(files, dirs)
+        return
 
     files, dirs = cleanup_targets(cfg)
     root = tk.Tk()
+    if target_name:
+        try:
+            root.title(target_name)
+        except Exception:
+            pass
     TimerApp(
         root,
         minutes=cfg["TIMER_MINUTES"],

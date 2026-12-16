@@ -3,6 +3,7 @@ discord_db.py – DiscordGamesDB class and database search mode.
 """
 
 import re
+import sys
 import time
 from typing import TypedDict
 
@@ -118,11 +119,11 @@ class DiscordGamesDB:
         lowered = name.lower()
         return any(pattern.search(lowered) for pattern in self._SKIP_EXE_RES)
 
-    def _filter_win32_exes(self, game: GameRecord, skip_patterns: bool = True) -> list[str]:
+    def _filter_executables(self, game: GameRecord, os_name: str, skip_patterns: bool = True) -> list[str]:
         result: list[str] = []
         seen: set[str] = set()
         for exe in game.get('executables', []):
-            if not isinstance(exe, dict) or exe.get('os') != 'win32':
+            if not isinstance(exe, dict) or exe.get('os') != os_name:
                 continue
             name = exe.get('name', '')
             if name.startswith('>'):
@@ -136,12 +137,26 @@ class DiscordGamesDB:
             result.append(name)
         return result
 
+    def _preferred_os_order(self) -> list[str]:
+        # Prefer native platform executables first; fall back to win32 names because
+        # many Discord-detected entries only expose Windows process names.
+        if sys.platform.startswith("linux"):
+            return ["linux", "win32"]
+        return ["win32", "linux"]
+
+    def _filter_platform_exes(self, game: GameRecord, skip_patterns: bool = True) -> list[str]:
+        for os_name in self._preferred_os_order():
+            candidates = self._filter_executables(game, os_name=os_name, skip_patterns=skip_patterns)
+            if candidates:
+                return candidates
+        return []
+
     def get_win32_executable(self, game: GameRecord) -> str | None:
-        candidates = self._filter_win32_exes(game, skip_patterns=True)
+        candidates = self._filter_platform_exes(game, skip_patterns=True)
         return candidates[0] if candidates else None
 
     def get_all_executables(self, game: GameRecord, skip_patterns: bool = False) -> list[str]:
-        return self._filter_win32_exes(game, skip_patterns=skip_patterns)
+        return self._filter_platform_exes(game, skip_patterns=skip_patterns)
 
 
 # ── Interactive UI ────────────────────────────────────────────────────────────
@@ -191,6 +206,11 @@ def _resolve_discord_exe(db: DiscordGamesDB, game: GameRecord) -> str | None:
     """Return the primary exe, prompting the user if none found."""
     exe_name = db.get_win32_executable(game)
     if exe_name:
+        # On Linux, prefer a simple process name (no Windows-style subdir) when possible.
+        if sys.platform.startswith("linux") and ("/" in exe_name or "\\" in exe_name):
+            base = exe_name.replace("\\", "/").rsplit("/", 1)[-1]
+            if base:
+                return base
         return exe_name
     print_color("\n[ERROR] No Windows executable found for this game", Colors.RED)
     print_color("[!] This game might not have a Windows version or executable data", Colors.YELLOW)

@@ -50,32 +50,97 @@ except ImportError:
     _winreg = None
 
 
-# ── Registry helpers ──────────────────────────────────────────────────────────
+# ── Registry/helpers ──────────────────────────────────────────────────────────
+
+def _linux_steam_candidates() -> list[Path]:
+    home = Path.home()
+    return [
+        home / ".steam" / "steam",
+        home / ".local" / "share" / "Steam",
+        home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+        home / "snap" / "steam" / "common" / ".local" / "share" / "Steam",
+    ]
+
 
 def get_steam_path() -> Path | None:
-    """Read Steam installation path from Windows registry."""
-    if sys.platform != 'win32' or _winreg is None:
+    """Find the Steam installation path on Windows or Linux."""
+    if sys.platform == 'win32':
+        if _winreg is None:
+            return None
+        try:
+            with _winreg.OpenKey(_winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+                value, _ = _winreg.QueryValueEx(key, "SteamPath")
+            return Path(value)
+        except Exception:
+            fallback = Path("C:/Program Files (x86)/Steam")
+            return fallback if fallback.exists() else None
+
+    # Linux: pick the first candidate that looks like a Steam root.
+    for candidate in _linux_steam_candidates():
+        if (candidate / "steamapps").exists() or (candidate / "config").exists():
+            return candidate
+    # Fallback to common default even if steamapps not created yet.
+    for candidate in _linux_steam_candidates():
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _parse_loginusers_vdf(steam_path: Path) -> str | None:
+    """Return the active/recent SteamID64 from loginusers.vdf if present."""
+    vdf = steam_path / "config" / "loginusers.vdf"
+    if not vdf.exists():
         return None
     try:
-        with _winreg.OpenKey(_winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
-            value, _ = _winreg.QueryValueEx(key, "SteamPath")
-        return Path(value)
+        text = vdf.read_text(encoding="utf-8", errors="ignore")
     except Exception:
-        fallback = Path("C:/Program Files (x86)/Steam")
-        return fallback if fallback.exists() else None
+        return None
+
+    # Very small VDF parser for the specific structure we need.
+    # We look for blocks: "<steamid64>" { ... "MostRecent" "1" ... }
+    import re
+    blocks = re.split(r'"(\d{17})"\s*\{', text)
+    # blocks: [prefix, id1, body1, id2, body2, ...]
+    best_id = None
+    best_score = -1
+    for i in range(1, len(blocks), 2):
+        steam_id = blocks[i]
+        body = blocks[i + 1] if i + 1 < len(blocks) else ""
+        score = 0
+        if re.search(r'"MostRecent"\s*"1"', body, re.IGNORECASE):
+            score += 10
+        if re.search(r'"AccountName"\s*"[^"]+"', body):
+            score += 1
+        if re.search(r'"Timestamp"\s*"(\d+)"', body):
+            m = re.search(r'"Timestamp"\s*"(\d+)"', body)
+            if m:
+                try:
+                    score += int(m.group(1)) // 10**9  # small tie-breaker
+                except Exception:
+                    pass
+        if score > best_score:
+            best_score = score
+            best_id = steam_id
+    return best_id
 
 
 def get_steam_user_id() -> str:
-    """Read the currently logged-in Steam user ID from registry."""
-    if sys.platform != 'win32' or _winreg is None:
-        return "0"
-    try:
-        with _winreg.OpenKey(_winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as key:
-            value, _ = _winreg.QueryValueEx(key, "ActiveUser")
-        steam_id_64 = int(value) + 76561197960265728
-        return str(steam_id_64)
-    except Exception:
-        return "0"
+    """Read the currently logged-in Steam user ID."""
+    if sys.platform == 'win32' and _winreg is not None:
+        try:
+            with _winreg.OpenKey(_winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as key:
+                value, _ = _winreg.QueryValueEx(key, "ActiveUser")
+            steam_id_64 = int(value) + 76561197960265728
+            return str(steam_id_64)
+        except Exception:
+            return "0"
+
+    steam_path = get_steam_path()
+    if steam_path:
+        steam_id = _parse_loginusers_vdf(steam_path)
+        if steam_id:
+            return steam_id
+    return "0"
 
 
 # ── API helpers ───────────────────────────────────────────────────────────────
@@ -253,9 +318,10 @@ def generate_appmanifest(
         )
         return None
 
+    launcher = steam_path / ("steam.exe" if sys.platform == "win32" else "steam.sh")
     acf_content = _ACF_TEMPLATE.format(
         appid=appid,
-        launcher=_acf_escape(steam_path / "steam.exe"),
+        launcher=_acf_escape(launcher),
         name=_acf_escape(name),
         installdir=_acf_escape(installdir),
         owner=owner if owner is not None else get_steam_user_id(),

@@ -172,6 +172,11 @@ def show_credits() -> None:
     {Colors.BOLD}Database Sources:{Colors.RESET}
     • Primary: Discord Official API
     • Backup:  GitHub Archive by Cynosphere
+
+    {Colors.BOLD}Platform support:{Colors.RESET}
+    • Windows: native .exe spoofing flow (original behavior)
+    • Linux: source-mode process-name spoofing via executable timer scripts
+      (Discord must be running on Linux; detection depends on Discord's client checks)
     
     {Colors.BOLD}Pro Tips:{Colors.RESET}
     • Use Steam Quest Mode for games not detected by modes 1 or 2

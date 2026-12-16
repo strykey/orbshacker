@@ -1,8 +1,9 @@
 """
 faker.py – GameFaker class, manual_mode, and executable launching.
 
-In frozen (.exe) mode:  copies orbshacker.exe itself -> GameName.exe (config baked in)
-In source mode:         copies pythonw.exe -> GameName.exe + _<stem>_orbshacker_timer.pyw
+Windows frozen (.exe) mode: copies orbshacker.exe itself -> GameName.exe (config baked in)
+Windows source mode:        copies pythonw.exe -> GameName.exe + _<stem>_orbshacker_timer.pyw
+Linux source mode:          creates an executable timer script named after the target process
 """
 
 import json
@@ -49,6 +50,12 @@ def build_timer_script(config_dict: dict) -> str:
     return script
 
 
+def build_linux_timer_script(config_dict: dict) -> str:
+    """Build an executable Linux timer script with a shebang."""
+    body = build_timer_script(config_dict)
+    return "#!/usr/bin/env python3\n" + body
+
+
 def _is_frozen() -> bool:
     return getattr(sys, 'frozen', False)
 
@@ -72,16 +79,22 @@ def _find_source_exe() -> Path:
 
     # Source mode: prefer the real pythonw.exe from sys.base_prefix to avoid venv launcher stub issues
     base_dir = Path(sys.base_prefix)
-    pythonw = base_dir / "pythonw.exe"
-    if pythonw.exists():
-        return pythonw
-    python = base_dir / "python.exe"
-    if python.exists():
-        return python
-
-    pythonw_fallback = Path(sys.executable).parent / "pythonw.exe"
-    if pythonw_fallback.exists():
-        return pythonw_fallback
+    if sys.platform == "win32":
+        pythonw = base_dir / "pythonw.exe"
+        if pythonw.exists():
+            return pythonw
+        python = base_dir / "python.exe"
+        if python.exists():
+            return python
+        pythonw_fallback = Path(sys.executable).parent / "pythonw.exe"
+        if pythonw_fallback.exists():
+            return pythonw_fallback
+    else:
+        for name in ("python3", "python"):
+            candidate = base_dir / "bin" / name
+            if candidate.exists():
+                return candidate
+        # Fallback to current interpreter
     return Path(sys.executable)
 
 
@@ -150,7 +163,7 @@ class GameFaker:
         return [str(p).replace("\\", "/") for p in sorted(base.iterdir()) if p.is_dir()]
 
     def copy_exe_to(self, target_path: Path, manifest_path: Path | None = None) -> None:
-        """Copy the faker executable to *target_path* and bake the active config.
+        """Copy/create the faker executable at *target_path* and bake the active config.
 
         Refuses to overwrite files that were not created by orbshacker so a real
         game executable is never destroyed.
@@ -165,37 +178,63 @@ class GameFaker:
             )
 
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(self._source_exe, target_path)
-        self.register_created_file(target_path)
-
         limit_dir = self._limit_dir_for(target_path)
         cleanup_dirs = self.register_parent_dirs(target_path, limit_dir)
-        shared_files = []
-        if not self._frozen:
-            shared_files = self._copy_python_runtime(target_path.parent)
 
+        if self._frozen:
+            shutil.copy2(self._source_exe, target_path)
+            self.register_created_file(target_path)
+            baked = self.build_baked_config(
+                target_exe=target_path,
+                manifest_path=manifest_path,
+                cleanup_dirs=cleanup_dirs,
+            )
+            bake_config(target_path, baked)
+            return
+
+        # Linux source mode: copy the Python interpreter to the target name and run a
+        # sidecar timer script. This makes the process name match the target (closer to
+        # how native game processes appear) while keeping the real interpreter.
+        if sys.platform != "win32":
+            shutil.copy2(self._source_exe, target_path)
+            os.chmod(target_path, 0o755)
+            self.register_created_file(target_path)
+            baked = self.build_baked_config(
+                target_exe=target_path,
+                manifest_path=manifest_path,
+                cleanup_dirs=cleanup_dirs,
+            )
+            script = timer_script_for(target_path)
+            script.write_text(build_linux_timer_script(baked), encoding="utf-8")
+            os.chmod(script, 0o644)
+            self.register_created_file(script)
+            return
+
+        # Windows source mode: keep the pythonw copy byte-identical (its Authenticode
+        # signature must survive); the per-game script carries the baked config.
+        shutil.copy2(self._source_exe, target_path)
+        self.register_created_file(target_path)
+        shared_files = self._copy_python_runtime(target_path.parent)
         baked = self.build_baked_config(
             target_exe=target_path,
             manifest_path=manifest_path,
             cleanup_dirs=cleanup_dirs,
             shared_files=shared_files,
         )
-        if self._frozen:
-            bake_config(target_path, baked)
-        else:
-            # Keep the pythonw copy byte-identical (its Authenticode signature
-            # must survive); the per-game script carries the baked config.
-            script = timer_script_for(target_path)
-            script.write_text(build_timer_script(baked), encoding="utf-8")
-            self.register_created_file(script)
+        script = timer_script_for(target_path)
+        script.write_text(build_timer_script(baked), encoding="utf-8")
+        self.register_created_file(script)
 
     def _copy_python_runtime(self, folder: Path) -> list:
-        """Ensure pythonXY.dll and a ._pth exist beside the fake exe.
+        """Ensure Windows Python runtime files exist beside the fake exe.
 
         Returns every shared file in place afterwards (created now or by an
         earlier fake), so any game's cleanup can remove them once it is the
         last fake in the folder.
         """
+        if sys.platform != "win32":
+            return []
+
         version_tag = f"{sys.version_info.major}{sys.version_info.minor}"
         ensured = []
 
@@ -231,8 +270,11 @@ class GameFaker:
     def create_fake_game(self, exe_name: str) -> Path | None:
         """Create fake game executable under Desktop/<FAKE_EXE_DIR>/."""
         exe_name = sanitize_relative_path(exe_name)
-        if not exe_name.lower().endswith('.exe'):
-            exe_name += '.exe'
+        # Discord quest metadata commonly includes .exe names. On Linux we keep the
+        # provided name as-is when it already has an extension; otherwise add .exe only
+        # on Windows where process names are expected in that form.
+        if sys.platform == "win32" and not exe_name.lower().endswith(".exe"):
+            exe_name += ".exe"
         target_path = self.chosen_path / config.FAKE_EXE_DIR / exe_name
         try:
             loading_animation(f"Creating {exe_name.split('/')[-1]}", 0.5)
@@ -255,15 +297,25 @@ class GameFaker:
             if self._frozen:
                 args = [str(exe_path)]
                 env = None
-            else:
+            elif sys.platform == "win32":
                 timer_script = timer_script_for(exe_path)
                 args = [str(exe_path), str(timer_script)]
                 env = os.environ.copy()
                 base_prefix = Path(sys.base_prefix)
                 env["PYTHONHOME"] = str(base_prefix)
-
                 path_parts = [str(base_prefix), env.get("PATH", "")]
                 env["PATH"] = os.pathsep.join(part for part in path_parts if part)
+            else:
+                timer_script = timer_script_for(exe_path)
+                env = os.environ.copy()
+                # Launch via bash exec -a so argv0/cmdline name matches the target on Linux.
+                # Falls back to direct execution if bash is unavailable.
+                name = exe_path.name
+                bash = shutil.which("bash")
+                if bash:
+                    args = [bash, "-lc", 'exec -a "$1" "$2" "$3"', "_", name, str(exe_path), str(timer_script)]
+                else:
+                    args = [str(exe_path), str(timer_script)]
 
             if sys.platform == 'win32':
                 DETACHED_PROCESS = 0x00000008
