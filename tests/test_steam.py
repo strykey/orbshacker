@@ -125,12 +125,27 @@ class TestGenerateAppmanifest:
         assert '"5678"' in text
         assert is_our_manifest(acf)
 
-    def test_escapes_launcher_path(self, tmp_path):
-        acf = generate_appmanifest(1, "N", "N", tmp_path, owner="0")
+    def test_windows_launcher_uses_steam_exe(self, tmp_path):
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with patch("orbshacker.steam.sys.platform", "win32"):
+            acf = generate_appmanifest(1, "N", "N", Path("C:/Steam"), owner="0")
+        assert acf is not None
         text = acf.read_text(encoding="utf-8")
-        for line in text.splitlines():
-            if "LauncherPath" in line:
-                assert "\\\\" in line
+        assert "LauncherPath" in text
+        assert "steam.exe" in text
+
+    def test_linux_launcher_uses_steam_sh(self, tmp_path):
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with patch("orbshacker.steam.sys.platform", "linux"):
+            acf = generate_appmanifest(1, "N", "N", Path("/tmp/steam"), owner="0")
+        assert acf is not None
+        text = acf.read_text(encoding="utf-8")
+        assert "LauncherPath" in text
+        assert "steam.sh" in text
 
     def test_omits_staged_section_without_depot(self, tmp_path):
         acf = generate_appmanifest(9, "N", "N", tmp_path, owner="0")

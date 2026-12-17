@@ -72,8 +72,11 @@ class TestSearchGames:
 
 class TestFilterWin32Exes:
     def test_returns_win32_only(self):
-        db = _make_db_with_games(SAMPLE_GAMES)
-        exes = db.get_all_executables(SAMPLE_GAMES[1])  # Minecraft Dungeons
+        from unittest.mock import patch
+
+        with patch("orbshacker.discord_db.sys.platform", "win32"):
+            db = _make_db_with_games(SAMPLE_GAMES)
+            exes = db.get_all_executables(SAMPLE_GAMES[1])  # Minecraft Dungeons
         assert "Dungeons.exe" in exes
         assert "dungeons" not in exes  # linux exe excluded
 

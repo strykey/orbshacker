@@ -258,7 +258,8 @@ class TestFaker:
 
     def test_source_mode_exe_stays_byte_identical(self, tmp_path):
         with patch("orbshacker.config.TIMER_MINUTES", 15), \
-             patch("orbshacker.config.CHOSEN_FOLDER", tmp_path):
+             patch("orbshacker.config.CHOSEN_FOLDER", tmp_path), \
+             patch("orbshacker.faker.sys.platform", "win32"):
             faker = GameFaker()
             dummy_src = tmp_path / "pythonw.exe"
             payload = b"MZ signed pythonw payload"
